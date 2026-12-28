@@ -75,14 +75,26 @@ function createController({ store, executor }) {
           testCases: validated.testCases, verdict: 'PENDING', results: [], error: '',
           executionTime: 0, memoryUsed: null, simulated: executor.mode === 'stub',
         });
-        // Fire and forget; clients poll GET /:id. On serverless this runs
-        // within the same invocation's lifetime for the stub executor.
+        if (executor.mode === 'stub') {
+          // Serverless freezes the instance after the response, so a
+          // fire-and-forget job would stay RUNNING forever. The stub is
+          // instant and simulated, so complete it inline before responding.
+          await runInBackground(submission, validated);
+          const done = await store.get(submission._id);
+          return res.status(202).json({
+            message: 'Submission received; simulated verdict ready (demo mode, code not executed).',
+            submissionId: submission._id,
+            status: done?.verdict || submission.verdict,
+            simulated: true,
+          });
+        }
+        // Real Docker executor: fire and forget; clients poll GET /:id.
         runInBackground(submission, validated).catch(() => {});
         return res.status(202).json({
           message: 'Submission received and queued.',
           submissionId: submission._id,
           status: submission.verdict,
-          simulated: executor.mode === 'stub',
+          simulated: false,
         });
       } catch (error) {
         console.error('Submission controller error:', error);
