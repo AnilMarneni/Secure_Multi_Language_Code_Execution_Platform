@@ -41,3 +41,5 @@ Thumbs.db
 worker-service/bin/
 worker-service/temp/
 temp/
+frontend/dist/
+backend/temp/

@@ -82,7 +82,8 @@ export default function OutputPanel({ submission, isRunning }) {
         {submission.verdict !== 'PENDING' && submission.verdict !== 'RUNNING' && submission.verdict !== 'CE' && (
           <div style={{ display: 'flex', gap: '15px', fontSize: '12px', color: 'var(--color-text-secondary)' }}>
             <div>Time: <strong style={{ color: '#fff' }}>{submission.executionTime} ms</strong></div>
-            <div>Memory: <strong style={{ color: '#fff' }}>{submission.memoryUsed ? submission.memoryUsed.toFixed(1) : 0} MB</strong></div>
+            <div>Memory: <strong style={{ color: '#fff' }}>{submission.memoryUsed != null ? `${submission.memoryUsed.toFixed(1)} MB` : 'not measured'}</strong></div>
+            {submission.simulated && <div style={{ color: '#f1c40f' }}>simulated verdict</div>}
           </div>
         )}
       </div>

@@ -1,142 +1,103 @@
-const Submission = require('../models/Submission');
-const sandboxService = require('../sandbox/sandbox.service');
+'use strict';
 const evaluationService = require('../services/evaluation.service');
 
-exports.submitCode = async (req, res) => {
-  try {
-    const { code, language, testCases, timeLimit, memoryLimit } = req.body;
+const LANGUAGES = ['cpp', 'python', 'javascript'];
+const MAX_CODE_BYTES = 64 * 1024;
+const MAX_TESTCASES = 20;
+const MAX_IO_BYTES = 64 * 1024;
 
-    if (!code || typeof code !== 'string' || !code.trim()) {
-      return res.status(400).json({ error: 'Source code cannot be empty.' });
+function validateSubmission(body = {}) {
+  const { code, language, testCases, timeLimit, memoryLimit } = body;
+  if (!code || typeof code !== 'string' || !code.trim()) return { error: 'Source code cannot be empty.' };
+  if (Buffer.byteLength(code) > MAX_CODE_BYTES) return { error: `Source code exceeds ${MAX_CODE_BYTES} bytes.` };
+  if (!LANGUAGES.includes(language)) return { error: 'Unsupported language. Allowed: cpp, python, javascript.' };
+  if (!Array.isArray(testCases) || testCases.length === 0) return { error: 'At least one testcase is required.' };
+  if (testCases.length > MAX_TESTCASES) return { error: `At most ${MAX_TESTCASES} testcases per submission.` };
+
+  const normalizedTestCases = [];
+  for (let i = 0; i < testCases.length; i++) {
+    const tc = testCases[i];
+    if (typeof tc !== 'object' || tc === null) return { error: `Testcase at index ${i} must be a valid object.` };
+    const input = tc.input == null ? '' : String(tc.input);
+    const expectedOutput = tc.expectedOutput == null ? '' : String(tc.expectedOutput);
+    if (Buffer.byteLength(input) > MAX_IO_BYTES || Buffer.byteLength(expectedOutput) > MAX_IO_BYTES) {
+      return { error: `Testcase at index ${i} exceeds ${MAX_IO_BYTES} bytes.` };
     }
+    normalizedTestCases.push({ input, expectedOutput });
+  }
 
-    if (!language || !['cpp', 'python', 'javascript'].includes(language)) {
-      return res.status(400).json({ error: 'Unsupported language. Allowed: cpp, python, javascript.' });
-    }
+  let validatedTimeLimit = 2000;
+  if (timeLimit != null) {
+    const num = Number(timeLimit);
+    if (Number.isNaN(num) || num < 500 || num > 10000) return { error: 'timeLimit must be a number between 500 and 10000 ms.' };
+    validatedTimeLimit = num;
+  }
+  let validatedMemoryLimit = 128;
+  if (memoryLimit != null) {
+    const num = Number(memoryLimit);
+    if (Number.isNaN(num) || num < 16 || num > 512) return { error: 'memoryLimit must be a number between 16 and 512 MB.' };
+    validatedMemoryLimit = num;
+  }
+  return { code, language, testCases: normalizedTestCases, timeLimit: validatedTimeLimit, memoryLimit: validatedMemoryLimit };
+}
 
-    if (!testCases || !Array.isArray(testCases) || testCases.length === 0) {
-      return res.status(400).json({ error: 'At least one testcase is required.' });
-    }
-
-    // Normalize and validate testcases
-    let normalizedTestCases;
+function createController({ store, executor }) {
+  async function runInBackground(submission, { code, language, testCases, timeLimit, memoryLimit }) {
     try {
-      normalizedTestCases = testCases.map((tc, idx) => {
-        if (typeof tc !== 'object' || tc === null) {
-          throw new Error(`Testcase at index ${idx} must be a valid object.`);
-        }
-        return {
-          input: typeof tc.input === 'string' ? tc.input : (tc.input !== undefined && tc.input !== null ? String(tc.input) : ''),
-          expectedOutput: typeof tc.expectedOutput === 'string' ? tc.expectedOutput : (tc.expectedOutput !== undefined && tc.expectedOutput !== null ? String(tc.expectedOutput) : '')
-        };
-      });
-    } catch (err) {
-      return res.status(400).json({ error: err.message });
-    }
-
-    // Validate execution limits
-    let validatedTimeLimit = 2000;
-    if (timeLimit !== undefined && timeLimit !== null) {
-      const num = Number(timeLimit);
-      if (isNaN(num) || num < 500 || num > 10000) {
-        return res.status(400).json({ error: 'timeLimit must be a number between 500 and 10000 ms.' });
+      await store.update(submission._id, { verdict: 'RUNNING' });
+      const raw = await executor.execute(submission._id.toString(), code, language, testCases, timeLimit, memoryLimit);
+      if (raw.verdict === 'CE') {
+        await store.update(submission._id, { verdict: 'CE', error: raw.error || '', results: [] });
+      } else {
+        const evaluation = evaluationService.evaluate(raw.testCaseResults);
+        await store.update(submission._id, {
+          verdict: evaluation.verdict,
+          results: evaluation.results,
+          executionTime: raw.executionTime,
+          memoryUsed: raw.memoryUsed ?? null,
+          simulated: Boolean(raw.simulated),
+        });
       }
-      validatedTimeLimit = num;
+    } catch (error) {
+      // Includes DockerUnavailableError: a clean SYSTEM_ERROR verdict with
+      // the reason, never a crashed server and never host execution.
+      await store.update(submission._id, { verdict: 'SYSTEM_ERROR', error: error.message });
     }
+  }
 
-    let validatedMemoryLimit = 128;
-    if (memoryLimit !== undefined && memoryLimit !== null) {
-      const num = Number(memoryLimit);
-      if (isNaN(num) || num < 16 || num > 512) {
-        return res.status(400).json({ error: 'memoryLimit must be a number between 16 and 512 MB.' });
-      }
-      validatedMemoryLimit = num;
-    }
-
-    // 1. Create a submission document in PENDING state
-    const submission = new Submission({
-      code,
-      language,
-      testCases: normalizedTestCases,
-      verdict: 'PENDING'
-    });
-    await submission.save();
-
-    // 2. Trigger sandbox execution in background (Async)
-    (async () => {
+  return {
+    async submitCode(req, res) {
+      const validated = validateSubmission(req.body);
+      if (validated.error) return res.status(400).json({ error: validated.error });
       try {
-        submission.verdict = 'RUNNING';
-        await submission.save();
-
-        const rawResults = await sandboxService.execute(
-          submission._id.toString(),
-          code,
-          language,
-          normalizedTestCases,
-          validatedTimeLimit,
-          validatedMemoryLimit
-        );
-
-        if (rawResults.verdict === 'CE') {
-          submission.verdict = 'CE';
-          submission.error = rawResults.error;
-          submission.results = [];
-        } else {
-          // Evaluate results
-          const evaluation = evaluationService.evaluate(rawResults.testCaseResults);
-          submission.verdict = evaluation.verdict;
-          submission.results = evaluation.results;
-          submission.executionTime = rawResults.executionTime;
-          submission.memoryUsed = rawResults.memoryUsed;
-        }
-        await submission.save();
+        const submission = await store.create({
+          code: validated.code, language: validated.language,
+          testCases: validated.testCases, verdict: 'PENDING', results: [], error: '',
+          executionTime: 0, memoryUsed: null, simulated: executor.mode === 'stub',
+        });
+        // Fire and forget; clients poll GET /:id. On serverless this runs
+        // within the same invocation's lifetime for the stub executor.
+        runInBackground(submission, validated).catch(() => {});
+        return res.status(202).json({
+          message: 'Submission received and queued.',
+          submissionId: submission._id,
+          status: submission.verdict,
+          simulated: executor.mode === 'stub',
+        });
       } catch (error) {
-        console.error(`Error in background run for submission ${submission._id}:`, error);
-        submission.verdict = 'SYSTEM_ERROR';
-        submission.error = error.message;
-        await submission.save();
+        console.error('Submission controller error:', error);
+        return res.status(500).json({ error: 'Internal server error' });
       }
-    })();
+    },
+    async getSubmission(req, res) {
+      const submission = await store.get(req.params.id);
+      if (!submission) return res.status(404).json({ error: 'Submission not found' });
+      return res.json(submission);
+    },
+    async getAllSubmissions(req, res) {
+      return res.json(await store.list(20));
+    },
+  };
+}
 
-    // 3. Return the created submission right away
-    return res.status(202).json({
-      message: 'Submission received and queued.',
-      submissionId: submission._id,
-      status: submission.verdict
-    });
-
-  } catch (error) {
-    console.error('Submission controller error:', error);
-    return res.status(500).json({ error: 'Internal server error' });
-  }
-};
-
-exports.getSubmission = async (req, res) => {
-  try {
-    const { id } = req.params;
-    const submission = await Submission.findById(id);
-
-    if (!submission) {
-      return res.status(404).json({ error: 'Submission not found' });
-    }
-
-    return res.json(submission);
-  } catch (error) {
-    console.error('Get submission error:', error);
-    return res.status(500).json({ error: 'Internal server error' });
-  }
-};
-
-exports.getAllSubmissions = async (req, res) => {
-  try {
-    // Return latest 20 submissions
-    const submissions = await Submission.find()
-      .sort({ createdAt: -1 })
-      .limit(20)
-      .select('_id language verdict createdAt executionTime memoryUsed');
-    return res.json(submissions);
-  } catch (error) {
-    console.error('Get all submissions error:', error);
-    return res.status(500).json({ error: 'Internal server error' });
-  }
-};
+module.exports = { createController, validateSubmission };

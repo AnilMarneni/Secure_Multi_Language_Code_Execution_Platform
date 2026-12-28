@@ -1,31 +1,24 @@
+'use strict';
 require('dotenv').config();
-const express = require('express');
-const cors = require('cors');
+const { createApp } = require('./app');
 const connectDB = require('./config/db');
+const { MemoryStore, MongooseStore } = require('./store');
 
-const app = express();
 const PORT = process.env.PORT || 5000;
 
-// Connect to Database
-connectDB();
-
-// Middlewares
-app.use(cors());
-app.use(express.json());
-
-// Routes
-app.use('/api/submissions', require('./routes/submission.routes'));
-
-// Basic health check route
-app.get('/api/health', (req, res) => {
-  res.status(200).json({
-    status: 'UP',
-    timestamp: new Date().toISOString(),
-    env: process.env.NODE_ENV
+async function main() {
+  const connected = await connectDB();
+  const store = connected
+    ? new MongooseStore(require('./models/Submission'))
+    : new MemoryStore();
+  const app = createApp({ store });
+  app.listen(PORT, () => {
+    console.log(`Server running on port ${PORT} (storage=${store.mode}, executor=${app.locals.executor.mode})`);
   });
-});
+}
 
-// Start Server
-app.listen(PORT, () => {
-  console.log(`Server is running on port ${PORT}`);
-});
+if (require.main === module) {
+  main().catch((err) => { console.error(err); process.exit(1); });
+}
+
+module.exports = { main };

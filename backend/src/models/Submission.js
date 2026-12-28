@@ -35,7 +35,7 @@ const TestCaseResultSchema = new mongoose.Schema({
   },
   memoryUsed: {
     type: Number,
-    default: 0 // in MB
+    default: null // in MB; null = not measured (never fabricated)
   }
 });
 
@@ -66,7 +66,11 @@ const SubmissionSchema = new mongoose.Schema({
   },
   memoryUsed: {
     type: Number,
-    default: 0 // in MB (max across test cases)
+    default: null // in MB; null = not measured (never fabricated) (max across test cases)
+  },
+  simulated: {
+    type: Boolean,
+    default: false // true when verdict came from the demo stub executor
   },
   createdAt: {
     type: Date,

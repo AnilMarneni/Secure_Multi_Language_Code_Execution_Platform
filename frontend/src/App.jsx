@@ -4,7 +4,9 @@ import axios from 'axios';
 import OutputPanel from './components/OutputPanel';
 import { Code2, Play, Database, RefreshCw, PlusCircle, FileCode } from 'lucide-react';
 
-const API_BASE_URL = 'http://localhost:5000/api';
+// Same-origin by default (Vercel rewrites /api to the serverless backend).
+// Set VITE_API_BASE_URL at build time to point at a separate backend host.
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '/api';
 
 const VERDICT_LABELS = {
   AC: 'Accepted',
@@ -54,6 +56,7 @@ export default function App() {
   const [isRunning, setIsRunning] = useState(false);
   const [history, setHistory] = useState([]);
   const [pollingId, setPollingId] = useState(null);
+  const [health, setHealth] = useState(null);
 
   // Fetch submission history
   const fetchHistory = async () => {
@@ -68,6 +71,7 @@ export default function App() {
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     fetchHistory();
+    axios.get(`${API_BASE_URL}/health`).then((r) => setHealth(r.data)).catch(() => {});
   }, []);
 
   // Clean up polling interval on unmount to prevent leaks
@@ -123,7 +127,7 @@ export default function App() {
           setIsRunning(false);
           setPollingId(null);
         }
-      }, 1500);
+      }, 600);
 
       setPollingId(interval);
 
@@ -181,6 +185,13 @@ export default function App() {
           </button>
         </div>
       </header>
+
+      {health?.demoMode && (
+        <div style={{ padding: '10px 20px', backgroundColor: 'rgba(241,196,15,0.12)', color: '#f1c40f', fontSize: '12px', textAlign: 'left' }}>
+          Demo mode: this deployment has no Docker daemon, so submitted code is <b>not executed</b> and verdicts are simulated.
+          Run the backend on a Docker-capable host for real sandboxed execution.
+        </div>
+      )}
 
       {/* Workspace */}
       <main className="main-content">

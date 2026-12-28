@@ -1,142 +1,108 @@
 # Secure Multi-Language Code Execution Platform
 
+MERN stack (MongoDB, Express, React, Node) judge that executes untrusted
+C++, Python and JavaScript inside short-lived Docker containers and returns
+AC / WA / TLE / RTE / CE verdicts.
+
 ![Platform Screenshot](docs/cpp-screenshot.png)
-![Platform Screenshot](docs/python-screenshot.png)
-![Platform Screenshot](docs/node-screenshot.png)
 
-A polished, systems-focused MERN stack application designed to securely execute and evaluate untrusted user code in C++, Python, and JavaScript. The system utilizes Docker containerization to enforce basic security constraints (CPU, memory, process limits, and network isolation) and persists execution records in MongoDB.
+## Two modes — read this first
 
-Built as a portfolio project demonstrating REST API design, isolated code execution pipelines, and systems programming concepts for SDE and backend engineering roles.
+| Mode | Where | What happens to submitted code |
+| --- | --- | --- |
+| **Real execution** (`EXECUTOR_MODE=docker`) | Any host with a Docker daemon (your laptop, a VM) | Runs in an isolated container with the limits below |
+| **Demo** (`EXECUTOR_MODE=stub`) | Vercel deployment, tests, load tests | **Not executed at all.** Verdicts are simulated and labelled `simulated: true` in the API and UI |
 
----
+Vercel serverless has no Docker daemon, so the live deployment is demo mode
+with a banner saying so. The server never falls back to running code on the
+host: if Docker is unavailable in docker mode, the submission ends as
+`SYSTEM_ERROR` with the reason, and the server stays up.
 
-## 🏗️ System Architecture
-
-The platform runs a lightweight execution pipeline:
-
-![System Architecture Diagram](docs/architecture-diagram.png)
+## Architecture
 
 ```
-React Frontend (Vite)
-         ↓  [HTTP REST: POST submissions / GET check status]
-Express.js Backend (Node.js)
-         ↓  [child_process: spawns ephemeral Docker containers]
-Docker Sandbox Execution
-   ├── C++ (gcc:latest)
-   ├── Python (python:3.11-slim)
-   └── JavaScript (node:18-alpine)
-         ↓  [Mongoose ODM]
-MongoDB Database
+React (Vite, Monaco) --HTTP--> Express API --spawn (no shell)--> docker run ...
+                                    |
+                          MongoDB (Mongoose) or labelled
+                          in-memory demo store when MONGODB_URI is unset
 ```
 
-### Request Lifecycle
-1. **Submission**: The user writes code in the Monaco Editor and triggers "Run Code" with an input and expected output.
-2. **Persistence**: The backend immediately saves the job in MongoDB in a `PENDING` state and returns the `submissionId`.
-3. **Execution**: An asynchronous background process writes the code to a temporary file, normalizes path mappings, and spins up a Docker container with resource constraints.
-4. **Evaluation**: The backend captures stdout/stderr and compares them against the expected outputs, assigning a final verdict (`AC`, `WA`, `TLE`, `RTE`, `CE`).
-5. **Retrieval**: The frontend periodically polls the backend's status route. Once the job transitions from `RUNNING` to `COMPLETED`, the frontend displays the evaluated verdicts, execution logs, and runtime statistics.
+- `POST /api/submissions` validates, stores `PENDING`, runs async, returns 202.
+- Frontend polls `GET /api/submissions/:id` until a final verdict.
+- Executor and store are pluggable (`backend/src/app.js`): Docker or stub
+  executor; MongoDB or in-memory store. That is what makes the API testable
+  and load-testable without Docker.
 
----
+## Security model (docker mode)
 
-## 🔒 Security Sandbox Model
+Every run **and the C++ compile step** use argument-array `spawn` (no shell)
+with: `--network none`, `--cpus 0.5`, `--memory/--memory-swap` (default
+128 MB), `--pids-limit 30`, `--read-only` rootfs (+ small noexec tmpfs),
+`--cap-drop ALL`, `--security-opt no-new-privileges`, `--user 65534:65534`,
+`timeout` wall-clock limit (default 2 s), output capped at 1 MB, source/input
+mounted read-only. Exit 124 → TLE, 137 → memory-limit RTE.
 
-To safely run untrusted programs, the execution pipeline wraps runtime commands inside short-lived, isolated Docker containers using the following system guardrails:
-* **No Network Access (`--network none`)**: Prevents programs from executing network requests, mining, or exporting system data.
-* **Memory Limits (`--memory 128m --memory-swap 128m`)**: Restricts maximum RAM consumption to 128MB. Containers exceeding this limit are terminated by the Docker daemon with Exit Code `137`.
-* **Execution Timeouts (`timeout`)**: Automatically terminates infinite loops. Runtimes exceeding the execution limit (default 2 seconds) are killed, returning Exit Code `124`.
-* **Process Throttling (`ulimit -u 30`)**: Restricts the container to a maximum of 30 active processes to prevent standard fork-bomb attacks.
-* **CPU Constraints (`--cpu-quota=50000`)**: Allocates a maximum of 0.5 CPU cores to prevent CPU hijacking.
+API layer: per-IP rate limits (30 submissions/min, 600 reads/min by default),
+optional `x-api-key` auth when `API_KEY` is set, code ≤ 64 KB, ≤ 20 testcases,
+request body ≤ 256 KB.
 
----
+Limits of the model, honestly: containers share the host kernel (not a VM
+boundary); `memoryUsed` is reported as `null` because short-lived containers
+finish before `docker stats` can sample reliably — the memory *limit* is
+enforced, usage is not measured, and no number is invented. For hostile
+multi-tenant use you would want gVisor/Firecracker-class isolation, a queue
+with per-user quotas, and image pinning by digest.
 
-## 🛠️ Quick Start (Local Setup)
+## Run it
 
-### Prerequisites
-* **Node.js** (v18+)
-* **Docker Desktop** (running local daemon)
+Real execution (needs Docker running):
 
-### 1. Spin up MongoDB Database
-Run MongoDB inside a lightweight Docker container:
-```powershell
-docker-compose up -d mongodb
+```bash
+npm install --ignore-scripts
+cp .env.example .env   # EXECUTOR_MODE=docker; MONGODB_URI optional
+npm start              # API on :5000
+npm --prefix frontend install --ignore-scripts
+npm --prefix frontend run dev   # UI on :5173, proxies same-origin /api in prod;
+                                # for local dev set VITE_API_BASE_URL=http://localhost:5000/api
 ```
 
-### 2. Configure & Run Backend
-1. Navigate to the backend directory:
-   ```powershell
-   cd backend
-   npm install
-   ```
-2. Run in development mode:
-   ```powershell
-   npm run dev
-   ```
-   The backend API will run on **`http://localhost:5000`**.
+Demo mode (no Docker, no MongoDB): `EXECUTOR_MODE=stub npm start`.
 
-### 3. Configure & Run Frontend
-1. Navigate to the frontend directory in a new terminal:
-   ```powershell
-   cd frontend
-   npm install
-   ```
-2. Start the Vite dev server:
-   ```powershell
-   npm run dev
-   ```
-   Visit **`http://localhost:5173`** to access the web interface.
+MongoDB is optional: without `MONGODB_URI` the server uses labelled in-memory
+demo storage instead of exiting. With a free MongoDB Atlas M0 URI set,
+submissions persist.
 
----
+## Tests and load test
 
-## 🔌 API Overview
+`npm test` — 10 tests (node:test): docker argument security flags for run and
+compile, clean failure when Docker is missing, stub honesty
+(`memoryUsed: null`, `simulated: true`), evaluation verdicts, validation,
+health demo labelling, submit→poll flow, 400/404, rate-limit 429.
+
+`npm run loadtest` — autocannon against the API with the stub executor.
+2026-12-28, loopback, this VM: health 14,903 req/s, verdict polling
+11,576 req/s (p99 12 ms), history 12,904 req/s, submission queueing
+8,350 req/s, 0 errors. **API-layer numbers only** — code was not executed.
+Method, caveats and raw output: [loadtest/RESULTS.md](loadtest/RESULTS.md).
+
+## Deploy status
+
+- Live demo: https://code-execution-mern.vercel.app (verified 2026-12-28: homepage 200, health reports demo/stub, submission returns simulated AC)
+- Frontend + API: Vercel free Hobby tier, demo mode (stub executor,
+  in-memory storage unless `MONGODB_URI` is set). See `vercel.json`,
+  `api/index.js`.
+- Real executor: needs a host where the backend can reach a Docker daemon.
+  Free PaaS tiers (Render, Railway) run your container but do not give you a
+  daemon to spawn sibling sandbox containers (that needs privileged
+  docker-in-docker), and free VM tiers generally require a card. So there is
+  currently no genuinely free, no-card host for real execution; run it
+  locally or on any VM you control and point `VITE_API_BASE_URL` at it.
+
+## API
 
 | Method | Endpoint | Description |
-| :--- | :--- | :--- |
-| `POST` | `/api/submissions` | Submit code, language, and testcases for execution. Returns a `submissionId` |
-| `GET` | `/api/submissions` | Fetch latest 20 submissions for the history log |
-| `GET` | `/api/submissions/:id` | Retrieve status, outputs, run time, and verdicts for a specific submission |
-| `GET` | `/api/health` | Service health status check |
-
----
-
-## 📂 Project Structure
-
-```
-code-execution-platform/
-├── backend/
-│   ├── src/
-│   │   ├── config/          # MongoDB connection handler
-│   │   ├── controllers/     # Route logic for code submission & fetches
-│   │   ├── models/          # Mongoose schema definitions
-│   │   ├── routes/          # Express REST endpoint maps
-│   │   └── sandbox/         # Docker command constructor & subprocess spawning
-│   ├── temp/                # Local volume for temporary execution scripts
-│   └── package.json
-│
-├── frontend/
-│   ├── src/
-│   │   ├── components/      # React OutputPanel component
-│   │   ├── App.jsx          # Monaco Editor setup & API polling loop
-│   │   ├── index.css        # Clean developer-themed CSS styling
-│   │   └── main.jsx
-│   └── package.json
-│
-└── docker-compose.yml       # Spins up database container
-```
-
----
-
-## 🧠 Key Challenges & Solutions
-
-### 1. Windows Host and WSL Docker Mounts
-* **Challenge**: Because the host runs on Windows, `path.resolve` outputs Windows paths containing backslashes (e.g. `E:\temp`). Docker commands run via Windows CLI translate volume mounts poorly when backslashes are unescaped.
-* **Solution**: Implemented path normalization in the sandbox constructor to replace all backslashes with forward slashes (`replace(/\\/g, '/')`). This ensures paths mount seamlessly between Windows hosts and WSL Docker containers.
-
-### 2. Optimizing C++ Compilation
-* **Challenge**: Standard execution pipelines compile C++ files inside a new container for every testcase, introducing immense overhead.
-* **Solution**: Optimized the workflow by compiling the C++ file *once* inside a compiler container. The resulting Linux binary is output to the host's temp directory and mounted read-only during execution loops, avoiding duplicate compilations.
-
----
-
-## 🎓 Future Scope & Learnings
-* **What I Learned**: Building this project provided a hands-on understanding of Docker sandboxing constraints, process timeouts, mapping Windows/Unix directories, and managing state machines using MongoDB and REST APIs.
-* **Future Work**: Adding support for user authentication (JWT), batch-evaluating multiple test cases simultaneously to improve latency, and supporting code templates.
+| --- | --- | --- |
+| POST | `/api/submissions` | Submit `{code, language, testCases[], timeLimit?, memoryLimit?}` → 202 + `submissionId` |
+| GET | `/api/submissions/:id` | Status, per-testcase results, verdict, `simulated` flag |
+| GET | `/api/submissions` | Latest 20 submissions |
+| GET | `/api/health` | `demoMode`, `executor`, `storage` and an explanatory note |

@@ -1,0 +1,53 @@
+{
+  "date": "2026-12-28T06:58:21.730Z",
+  "node": "v24.22.1",
+  "executor": "stub (code NOT executed)",
+  "storage": "in-memory",
+  "rateLimits": "raised via env for test",
+  "results": [
+    {
+      "scenario": "GET /api/health",
+      "connections": 50,
+      "durationSec": 10,
+      "reqPerSec": 14903,
+      "p50ms": 2,
+      "p99ms": 6,
+      "errors": 0,
+      "non2xx": 0,
+      "totalRequests": 149025
+    },
+    {
+      "scenario": "GET /api/submissions/:id (verdict polling)",
+      "connections": 50,
+      "durationSec": 10,
+      "reqPerSec": 11576,
+      "p50ms": 3,
+      "p99ms": 12,
+      "errors": 0,
+      "non2xx": 0,
+      "totalRequests": 115750
+    },
+    {
+      "scenario": "GET /api/submissions (history list)",
+      "connections": 50,
+      "durationSec": 10,
+      "reqPerSec": 12904,
+      "p50ms": 3,
+      "p99ms": 7,
+      "errors": 0,
+      "non2xx": 0,
+      "totalRequests": 129050
+    },
+    {
+      "scenario": "POST /api/submissions (queue + stub run)",
+      "connections": 20,
+      "durationSec": 10,
+      "reqPerSec": 8350,
+      "p50ms": 1,
+      "p99ms": 7,
+      "errors": 0,
+      "non2xx": 0,
+      "totalRequests": 91840
+    }
+  ]
+}
